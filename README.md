@@ -52,6 +52,7 @@ This project delivers:
 - **Silent Background Shuffling:** Shuffles your desktop wallpaper at customizable intervals (`30s` to `4h`) completely invisibly without annoying console popup windows.
 - **🌙 Night Time Mode (Auto-Pause):** Automatically pauses shuffling between configured hours (e.g., `23:00` to `07:00`) so wallpaper transitions will not wake your monitor or illuminate a dark room while your PC sleeps.
 - **System Tray Controls:** Quick actions right by your Windows taskbar clock with single-instance mutex protection and double-click to open.
+- **Update Checks:** Checks GitHub Releases automatically when the dashboard starts, with a manual check button and a link to the latest release when an update is available.
 - **Portable Single-File Binary:** Self-contained executable with zero dependencies or runtime installers needed.
 
 ---
@@ -94,7 +95,7 @@ Download **`LivelyWallpaperShuffler.exe`** from the **[Latest Releases](https://
 
 ### Step 3: Configure Autostart (Optional)
 In the dashboard sidebar or by right-clicking the tray icon, check **"Start with Windows"**.  
-*When enabled, the app launches quietly in the system tray every time you log in to Windows.*
+*When enabled, the app launches every time you log in to Windows. Enable **"Open dashboard at startup"** to show the dashboard; otherwise it starts quietly in the system tray.*
 
 ---
 
@@ -115,6 +116,9 @@ Double-click `LivelyWallpaperShuffler.exe` or click **"Open Dashboard"** from th
   - Live search bar to quickly filter wallpapers by name or author.
   - Click any card to **instantly set it as your active wallpaper**.
 - **+ Add Folder Button:** Browse and link external folders containing wallpapers or video clips (`.mp4`, `.webm`, `.mkv`, `.gif`).
+- **Language:** Choose English or Vietnamese from the sidebar language selector.
+- **Donate:** Open the repository's [Support & Sponsorship](https://github.com/y0sh1da-available/Lively-Shuffler#-support--sponsorship) information.
+- **Updates:** Use **Check for updates** in the sidebar. The app also checks automatically when the dashboard starts; click the update notice to open the latest GitHub Release.
 - **Minimize to Tray:** Clicking the window's close (`X`) button hides the dashboard to the system tray so it runs quietly in the background.
 
 ---
@@ -213,6 +217,9 @@ python build.py
 # Or double-click build.bat
 ```
 The compiled single-file binary will be generated at `dist/LivelyWallpaperShuffler.exe`.
+
+### Adding a Language
+Localization lives in [`localization.py`](localization.py). Add a language code and display name to `LANGUAGE_NAMES`, then add its translations to `TRANSLATIONS` using the existing English message strings as keys. The language selector and system-tray menu discover registered languages automatically; untranslated messages fall back to English. Keep placeholders such as `{count}` and `{version}` intact in translated templates.
 
 ---
 

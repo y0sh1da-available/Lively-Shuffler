@@ -12,11 +12,20 @@ import sys
 import math
 import time
 import ctypes
+import http.client
 import threading
 import tkinter as tk
+import webbrowser
 from tkinter import ttk, filedialog
 from PIL import Image, ImageTk
-from lively_shuffler import parse_time_to_minutes, format_time_display, format_minutes_to_12h
+from lively_shuffler import (
+    check_latest_release,
+    parse_time_to_minutes,
+    format_time_display,
+    format_minutes_to_12h,
+    logger as app_logger,
+)
+from localization import LANGUAGE_NAMES, translate_text
 
 # Enable High-DPI awareness before Tkinter windows are created
 def enable_dpi_awareness():
@@ -51,6 +60,7 @@ class ShufflerGUI:
     def __init__(self, controller, root: tk.Tk):
         self.controller = controller
         self.root = root
+        self.language_var = tk.StringVar(value=self.controller.language)
 
         self.root.title("Lively Wallpaper Shuffler")
         self.root.minsize(760, 480)
@@ -74,6 +84,8 @@ class ShufflerGUI:
         self.filtered_wallpapers = list(self.controller.wallpapers)
         self._current_cols = 3
         self._search_job = None
+        self._update_check_in_progress = False
+        self._update_available = False
 
         # Build UI layout
         self.build_ui()
@@ -84,6 +96,9 @@ class ShufflerGUI:
         # Initial data populate
         self.filter_wallpapers()
         self.refresh_ui()
+        self.apply_language()
+
+        self.root.after(1000, self.check_for_updates)
 
         # Dynamic status tick (updates if night mode window starts/ends)
         self._schedule_status_tick()
@@ -184,6 +199,65 @@ class ShufflerGUI:
             fg=C_ACCENT_GREEN,
         )
         self.status_badge.pack(anchor="w", pady=(3, 0))
+
+        language_row = tk.Frame(self.sidebar, bg=C_SIDEBAR)
+        language_row.pack(fill=tk.X, pady=(0, 10))
+        tk.Label(
+            language_row,
+            text="Language:",
+            font=("Segoe UI", 8),
+            bg=C_SIDEBAR,
+            fg=C_TEXT_MUTED,
+        ).pack(side=tk.LEFT)
+        self.language_menu = tk.OptionMenu(
+            language_row,
+            self.language_var,
+            *LANGUAGE_NAMES,
+            command=self.on_language_changed,
+        )
+        self.language_menu.config(
+            font=("Segoe UI", 8, "bold"),
+            bg=C_CARD,
+            fg=C_TEXT_WHITE,
+            activebackground=C_CARD_HOVER,
+            activeforeground=C_TEXT_WHITE,
+            highlightthickness=0,
+            relief=tk.FLAT,
+            cursor="hand2",
+        )
+        self.language_menu["menu"].config(
+            bg=C_CARD,
+            fg=C_TEXT_WHITE,
+            activebackground=C_ACCENT_BLUE,
+            activeforeground=C_TEXT_WHITE,
+        )
+        self.language_menu.pack(side=tk.RIGHT)
+
+        self.update_button = tk.Button(
+            self.sidebar,
+            text="Check for updates",
+            font=("Segoe UI", 9, "bold"),
+            bg=C_CARD,
+            fg=C_TEXT_WHITE,
+            activebackground=C_CARD_HOVER,
+            activeforeground=C_TEXT_WHITE,
+            relief=tk.FLAT,
+            pady=5,
+            cursor="hand2",
+            command=self.check_for_updates,
+        )
+        self.update_button.pack(fill=tk.X, pady=(0, 3))
+        self.update_status_lbl = tk.Label(
+            self.sidebar,
+            text="Update check runs automatically",
+            font=("Segoe UI", 8),
+            bg=C_SIDEBAR,
+            fg=C_TEXT_MUTED,
+            wraplength=285,
+            justify="left",
+            cursor="arrow",
+        )
+        self.update_status_lbl.pack(anchor="w", pady=(0, 10))
 
         # --- Active Wallpaper Preview Card ---
         self.active_card = tk.Frame(
@@ -560,6 +634,38 @@ class ShufflerGUI:
             command=self.on_autostart_toggled,
         )
         self.autostart_check.pack(anchor="w", pady=(0, 10))
+
+        self.open_dashboard_var = tk.BooleanVar(value=self.controller.open_dashboard_on_startup)
+        self.open_dashboard_check = tk.Checkbutton(
+            self.sidebar,
+            text="Open dashboard at startup",
+            variable=self.open_dashboard_var,
+            font=("Segoe UI", 9),
+            bg=C_SIDEBAR,
+            fg=C_TEXT_PRIMARY,
+            selectcolor=C_CARD,
+            activebackground=C_SIDEBAR,
+            activeforeground=C_TEXT_WHITE,
+            cursor="hand2",
+            command=self.on_open_dashboard_toggled,
+        )
+        self.open_dashboard_check.pack(anchor="w", pady=(0, 10))
+
+        self.donate_btn = tk.Button(
+            self.sidebar,
+            text="💖 Donate",
+            font=("Segoe UI", 9, "bold"),
+            bg=C_SIDEBAR,
+            fg=C_ACCENT_AMBER,
+            activebackground=C_SIDEBAR,
+            activeforeground=C_ACCENT_AMBER,
+            relief=tk.FLAT,
+            cursor="hand2",
+            command=lambda: webbrowser.open(
+                "https://github.com/y0sh1da-available/Lively-Shuffler#-support--sponsorship"
+            ),
+        )
+        self.donate_btn.pack(anchor="w", pady=(0, 10))
 
         # --- Status at Bottom of Sidebar (packed sequentially, never overlaps) ---
         status_box = tk.Frame(self.sidebar, bg=C_SIDEBAR)
@@ -1004,6 +1110,8 @@ class ShufflerGUI:
             self.end_btn.config(state=state)
             self.from_lbl.config(fg=C_TEXT_WHITE if is_night_on else C_TEXT_MUTED)
             self.to_lbl.config(fg=C_TEXT_WHITE if is_night_on else C_TEXT_MUTED)
+        if hasattr(self, "open_dashboard_var"):
+            self.open_dashboard_var.set(self.controller.open_dashboard_on_startup)
 
         # Screen selector dropdown text update
         if hasattr(self, "screen_var"):
@@ -1015,6 +1123,8 @@ class ShufflerGUI:
                         break
                 else:
                     curr_scr_name = f"Screen {self.controller.target_screen}"
+            else:
+                curr_scr_name = self._translate_text("All Screens (Simultaneous)")
             self.screen_var.set(curr_scr_name)
 
         # Counts
@@ -1031,6 +1141,35 @@ class ShufflerGUI:
         exe_msg = "● Lively.exe detected" if exe_found else "● Lively.exe not found"
         self.exe_lbl.config(text=exe_msg, fg=exe_color)
         self.locate_btn.config(text="Change..." if exe_found else "Locate...")
+        self.apply_language()
+
+    def _translate_text(self, text):
+        return translate_text(self.controller.language, text)
+
+    def apply_language(self):
+        """Translate visible UI text while preserving dynamic English values."""
+
+        def visit(widget):
+            try:
+                text = widget.cget("text")
+            except tk.TclError:
+                text = None
+            if text:
+                previous_localized = getattr(widget, "_localized_text", None)
+                english = getattr(widget, "_english_text", None)
+                if english is None or text != previous_localized:
+                    english = text
+                localized = self._translate_text(english)
+                widget._english_text = english
+                widget._localized_text = localized
+                if text != localized:
+                    widget.configure(text=localized)
+            for child in widget.winfo_children():
+                visit(child)
+
+        self.language_var.set(self.controller.language)
+        visit(self.root)
+
 
     def filter_wallpapers(self):
         """Filter wallpapers by search query and reuse existing card widgets."""
@@ -1079,7 +1218,7 @@ class ShufflerGUI:
         """Display dropdown menu to pick target screen (All screens vs individual display)."""
         menu = tk.Menu(self.root, tearoff=0, bg=C_CARD, fg=C_TEXT_WHITE, activebackground=C_ACCENT_BLUE)
         menu.add_command(
-            label="All Screens (Simultaneous)",
+            label=self._translate_text("All Screens (Simultaneous)"),
             command=lambda: self.on_select_screen(0, "All Screens (Simultaneous)"),
         )
         if hasattr(self.controller, "connected_screens") and self.controller.connected_screens:
@@ -1126,6 +1265,81 @@ class ShufflerGUI:
     def on_autostart_toggled(self):
         self.controller.toggle_start_with_windows()
 
+    def on_open_dashboard_toggled(self):
+        self.controller.set_open_dashboard_on_startup(self.open_dashboard_var.get())
+
+    def on_language_changed(self, language: str):
+        self.controller.set_language(language)
+        self.refresh_ui()
+
+    def check_for_updates(self):
+        if self._update_check_in_progress:
+            return
+        self._update_check_in_progress = True
+        self.update_button.config(state=tk.DISABLED)
+        self.update_status_lbl.config(
+            text="Checking for updates...",
+            fg=C_TEXT_MUTED,
+            cursor="arrow",
+            font=("Segoe UI", 8),
+        )
+        self.update_status_lbl.unbind("<Button-1>")
+        self.apply_language()
+        threading.Thread(target=self._check_for_updates_worker, daemon=True).start()
+
+    def _check_for_updates_worker(self):
+        try:
+            latest_version, update_available = check_latest_release()
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            result = (None, str(error))
+        else:
+            result = ((latest_version, update_available), None)
+
+        try:
+            self.root.after(0, lambda: self._finish_update_check(*result))
+        except tk.TclError as error:
+            app_logger.debug("Skipped update result because the dashboard closed: %s", error)
+
+    def _finish_update_check(self, result, error):
+        self._update_check_in_progress = False
+        self.update_button.config(state=tk.NORMAL)
+        if error:
+            app_logger.warning("Update check failed: %s", error)
+            self._update_available = False
+            self.update_status_lbl.config(
+                text="Update check failed — use the button to retry.",
+                fg=C_ACCENT_AMBER,
+                cursor="arrow",
+                font=("Segoe UI", 8),
+            )
+            self.update_status_lbl.unbind("<Button-1>")
+        else:
+            latest_version, self._update_available = result
+            if self._update_available:
+                status = f"Update available — {latest_version} (click to open GitHub Releases)"
+                self.update_status_lbl.config(
+                    text=status,
+                    fg=C_ACCENT_BLUE,
+                    cursor="hand2",
+                    font=("Segoe UI", 8, "underline"),
+                )
+                self.update_status_lbl.bind("<Button-1>", lambda event: self.open_latest_release())
+            else:
+                self.update_status_lbl.config(
+                    text=f"Up to date — {latest_version}",
+                    fg=C_ACCENT_GREEN,
+                    cursor="arrow",
+                    font=("Segoe UI", 8),
+                )
+                self.update_status_lbl.unbind("<Button-1>")
+        self.apply_language()
+
+    @staticmethod
+    def open_latest_release():
+        webbrowser.open(
+            "https://github.com/y0sh1da-available/Lively-Shuffler/releases/latest"
+        )
+
     def on_open_current_folder(self):
         curr = self.controller.current_wallpaper
         if curr and os.path.exists(curr.folder_path):
@@ -1136,7 +1350,9 @@ class ShufflerGUI:
                 os.startfile(primary)
 
     def on_add_custom_folder(self):
-        folder = filedialog.askdirectory(title="Select Folder Containing Wallpapers or Videos")
+        folder = filedialog.askdirectory(
+            title=self._translate_text("Select Folder Containing Wallpapers or Videos")
+        )
         if folder and os.path.isdir(folder):
             self.controller.add_custom_directory(folder)
             self.controller.scan_wallpapers()
@@ -1145,11 +1361,11 @@ class ShufflerGUI:
 
     def on_locate_lively(self):
         filepath = filedialog.askopenfilename(
-            title="Locate Lively Executable (Lively.exe or livelycu.exe)",
+            title=self._translate_text("Locate Lively Executable (Lively.exe or livelycu.exe)"),
             filetypes=[
-                ("Lively Executable", "Lively.exe;livelycu.exe"),
-                ("Executable Files", "*.exe"),
-                ("All Files", "*.*"),
+                (self._translate_text("Lively Executable"), "Lively.exe;livelycu.exe"),
+                (self._translate_text("Executable Files"), "*.exe"),
+                (self._translate_text("All Files"), "*.*"),
             ],
         )
         if filepath and os.path.isfile(filepath):

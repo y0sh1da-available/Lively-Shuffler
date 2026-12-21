@@ -18,9 +18,12 @@ import subprocess
 import glob
 import queue
 import datetime
+import re
+import urllib.request
 from pathlib import Path
 from PIL import Image, ImageDraw
 import pystray
+from localization import LANGUAGE_NAMES, normalize_language, translate_text
 
 # Enable High-DPI awareness on Windows (eliminates font/UI blurriness)
 try:
@@ -54,6 +57,7 @@ CONFIG_DIR = os.path.join(LOCAL_APPDATA, "Lively Wallpaper Shuffler")
 os.makedirs(CONFIG_DIR, exist_ok=True)
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 LOG_FILE = os.path.join(CONFIG_DIR, "shuffler.log")
+RELEASES_API_URL = "https://api.github.com/repos/y0sh1da-available/Lively-Shuffler/releases/latest"
 
 logging.basicConfig(
     filename=LOG_FILE,
@@ -62,6 +66,37 @@ logging.basicConfig(
     encoding="utf-8",
 )
 logger = logging.getLogger("LivelyShuffler")
+
+
+def _version_parts(version: str) -> tuple[int, ...]:
+    match = re.fullmatch(r"v?(\d+(?:\.\d+)*)(?:[-+][0-9A-Za-z.-]+)?", version.strip())
+    if not match:
+        raise ValueError(f"Invalid release version: {version}")
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def check_latest_release() -> tuple[str, bool]:
+    """Fetch the latest stable GitHub release and compare it with this app version."""
+    request = urllib.request.Request(
+        RELEASES_API_URL,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "LivelyWallpaperShuffler",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=8) as response:
+        release = json.loads(response.read().decode("utf-8"))
+
+    if not isinstance(release, dict) or not isinstance(release.get("tag_name"), str):
+        raise ValueError("GitHub latest release response has no tag_name")
+
+    latest_version = release["tag_name"]
+    latest_parts = _version_parts(latest_version)
+    current_parts = _version_parts(APP_VERSION)
+    width = max(len(latest_parts), len(current_parts))
+    latest_parts += (0,) * (width - len(latest_parts))
+    current_parts += (0,) * (width - len(current_parts))
+    return latest_version, latest_parts > current_parts
 
 
 # ==============================================================================
@@ -583,15 +618,15 @@ class AutostartManager:
             return False
 
     @classmethod
-    def set_enabled(cls, enable: bool):
+    def set_enabled(cls, enable: bool, open_dashboard: bool = False):
         try:
             with winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER, cls.REG_KEY, 0, winreg.KEY_SET_VALUE
             ) as key:
                 if enable:
                     exe_path = sys.executable
-                    # Quote path and start minimized in system tray
-                    val = f'"{exe_path}" --minimized'
+                    startup_arg = "" if open_dashboard else " --minimized"
+                    val = f'"{exe_path}"{startup_arg}'
                     winreg.SetValueEx(key, cls.APP_KEY_NAME, 0, winreg.REG_SZ, val)
                     logger.info("Enabled auto-start with Windows: %s", val)
                 else:
@@ -721,6 +756,8 @@ class ShufflerController:
         self.mode = "shuffle"  # 'shuffle' or 'sequential'
         self.is_paused = False
         self.start_with_windows = False
+        self.open_dashboard_on_startup = False
+        self.language = "EN"
         self.sequential_index = 0
 
         # Night mode (sleep hours auto-pause, AM/PM format)
@@ -788,6 +825,8 @@ class ShufflerController:
                     self.target_screen = int(cfg.get("target_screen", 0))
                     self.custom_lively_exe = cfg.get("custom_lively_exe")
                     self.custom_directories = cfg.get("custom_directories", [])
+                    self.open_dashboard_on_startup = bool(cfg.get("open_dashboard_on_startup", False))
+                    self.language = normalize_language(cfg.get("language", "EN"))
             except Exception as e:
                 logger.error("Failed loading config: %s", e)
         self.start_with_windows = AutostartManager.is_enabled()
@@ -804,6 +843,8 @@ class ShufflerController:
                 "night_mode_end": self.night_mode_end,
                 "target_screen": self.target_screen,
                 "start_with_windows": self.start_with_windows,
+                "open_dashboard_on_startup": self.open_dashboard_on_startup,
+                "language": self.language,
                 "custom_lively_exe": self.custom_lively_exe,
                 "custom_directories": self.custom_directories,
             }
@@ -1113,9 +1154,23 @@ class ShufflerController:
     def toggle_start_with_windows(self):
         """Toggle autostart in Windows Registry."""
         self.start_with_windows = not self.start_with_windows
-        AutostartManager.set_enabled(self.start_with_windows)
+        AutostartManager.set_enabled(self.start_with_windows, self.open_dashboard_on_startup)
         self.save_config()
         self.notify_gui()
+
+    def set_open_dashboard_on_startup(self, enabled: bool):
+        """Choose whether Windows startup opens the dashboard or starts in the tray."""
+        self.open_dashboard_on_startup = enabled
+        if self.start_with_windows:
+            AutostartManager.set_enabled(True, enabled)
+        self.save_config()
+
+    def set_language(self, language: str):
+        """Persist the selected dashboard language."""
+        if isinstance(language, str) and language in LANGUAGE_NAMES:
+            self.language = language
+            self.save_config()
+            self.update_tray_tooltip()
 
     def is_night_mode_active(self) -> bool:
         """Check if night mode is enabled and current local time is inside the configured window."""
@@ -1146,15 +1201,24 @@ class ShufflerController:
         if not self.tray_icon:
             return
         if self.is_paused:
-            status = "Paused"
+            status = translate_text(self.language, "Paused")
         elif self.is_night_mode_active():
             s_disp = format_time_display(self.night_mode_start)
             e_disp = format_time_display(self.night_mode_end)
-            status = f"🌙 Night Mode Active ({s_disp} - {e_disp})"
+            status = translate_text(
+                self.language, f"🌙 Night Mode Active ({s_disp} - {e_disp})"
+            )
         else:
-            status = f"Every {self.format_interval(self.interval_seconds)}"
-        title = self.current_wallpaper.title if self.current_wallpaper else "None"
-        tooltip = f"{APP_NAME}\nWallpaper: {title}\nStatus: {status} ({self.mode.capitalize()})"
+            status = translate_text(
+                self.language, f"Every {self.format_interval(self.interval_seconds)}"
+            )
+        title = self.current_wallpaper.title if self.current_wallpaper else translate_text(self.language, "None")
+        wallpaper_line = translate_text(self.language, f"Wallpaper: {title}")
+        status_line = translate_text(
+            self.language,
+            f"Status: {status} ({self.mode.capitalize()})",
+        )
+        tooltip = f"{APP_NAME}\n{wallpaper_line}\n{status_line}"
         # Max tooltip length on Windows is ~128 chars
         self.tray_icon.title = tooltip[:127]
         try:
@@ -1258,6 +1322,9 @@ def get_tray_image() -> Image.Image:
 def build_system_tray(controller: ShufflerController) -> pystray.Icon:
     """Build the pystray context menu and icon."""
 
+    def tr(text):
+        return translate_text(controller.language, text)
+
     def on_next(icon, item):
         controller.next_wallpaper(explicit_user_trigger=True)
 
@@ -1340,7 +1407,7 @@ def build_system_tray(controller: ShufflerController) -> pystray.Icon:
     def get_interval_items():
         for label, sec in INTERVAL_PRESETS:
             yield pystray.MenuItem(
-                label,
+                tr(label),
                 make_interval_action(sec),
                 checked=make_interval_check(sec),
                 radio=True,
@@ -1348,13 +1415,13 @@ def build_system_tray(controller: ShufflerController) -> pystray.Icon:
 
     def get_mode_items():
         yield pystray.MenuItem(
-            "Shuffle (Random)",
+            tr("Shuffle (Random)"),
             make_mode_action("shuffle"),
             checked=make_mode_check("shuffle"),
             radio=True,
         )
         yield pystray.MenuItem(
-            "Sequential (In Order)",
+            tr("Sequential (In Order)"),
             make_mode_action("sequential"),
             checked=make_mode_check("sequential"),
             radio=True,
@@ -1362,7 +1429,7 @@ def build_system_tray(controller: ShufflerController) -> pystray.Icon:
 
     def get_wallpaper_items():
         if not controller.wallpapers:
-            yield pystray.MenuItem("No wallpapers found", lambda i, item: None, enabled=False)
+            yield pystray.MenuItem(tr("No wallpapers found"), lambda i, item: None, enabled=False)
             return
 
         for wp in controller.wallpapers[:40]:
@@ -1380,18 +1447,18 @@ def build_system_tray(controller: ShufflerController) -> pystray.Icon:
         current_name = (
             controller.current_wallpaper.title if controller.current_wallpaper else "None"
         )
-        curr_label = f"Current: {current_name}"
+        curr_label = tr(f"Current: {current_name}")
         if len(curr_label) > 36:
             curr_label = curr_label[:33] + "..."
 
-        pause_label = "Resume Shuffle" if controller.is_paused else "Pause Shuffle"
-        wallpapers_menu_title = f"Wallpapers ({len(controller.wallpapers)})"
+        pause_label = tr("Resume Shuffle") if controller.is_paused else tr("Pause Shuffle")
+        wallpapers_menu_title = tr(f"Wallpapers ({len(controller.wallpapers)})")
 
-        yield pystray.MenuItem("Open Dashboard", on_open_dashboard, default=True)
+        yield pystray.MenuItem(tr("Open Dashboard"), on_open_dashboard, default=True)
         yield pystray.MenuItem(curr_label, on_open_dashboard)
         yield pystray.Menu.SEPARATOR
-        yield pystray.MenuItem("Next Wallpaper", on_next)
-        yield pystray.MenuItem("Previous Wallpaper", on_prev)
+        yield pystray.MenuItem(tr("Next Wallpaper"), on_next)
+        yield pystray.MenuItem(tr("Previous Wallpaper"), on_prev)
         yield pystray.MenuItem(
             pause_label,
             on_toggle_pause,
@@ -1404,9 +1471,9 @@ def build_system_tray(controller: ShufflerController) -> pystray.Icon:
 
         s_disp = format_time_display(controller.night_mode_start)
         e_disp = format_time_display(controller.night_mode_end)
-        night_label = f"Night Mode ({s_disp} - {e_disp})"
+        night_label = tr(f"Night Mode ({s_disp} - {e_disp})")
         if controller.is_night_mode_active():
-            night_label += " [Active]"
+            night_label += tr(" [Active]")
         yield pystray.MenuItem(
             night_label,
             on_toggle_night_mode,
@@ -1421,7 +1488,7 @@ def build_system_tray(controller: ShufflerController) -> pystray.Icon:
 
         def get_screen_items():
             yield pystray.MenuItem(
-                "All Screens (Simultaneous)",
+                tr("All Screens (Simultaneous)"),
                 make_screen_action(0),
                 checked=make_screen_check(0),
                 radio=True,
@@ -1436,27 +1503,27 @@ def build_system_tray(controller: ShufflerController) -> pystray.Icon:
 
         # Screens menu (if multiple screens detected)
         if len(controller.connected_screens) > 1:
-            curr_scr_name = "All Screens"
+            curr_scr_name = tr("All Screens")
             if controller.target_screen > 0:
                 for s in controller.connected_screens:
                     if s["index"] == controller.target_screen:
                         curr_scr_name = s["name"]
                         break
-            yield pystray.MenuItem(f"Target Screen: {curr_scr_name}", pystray.Menu(get_screen_items))
+            yield pystray.MenuItem(tr(f"Target Screen: {curr_scr_name}"), pystray.Menu(get_screen_items))
 
-        yield pystray.MenuItem("Interval", pystray.Menu(get_interval_items))
-        yield pystray.MenuItem("Mode", pystray.Menu(get_mode_items))
+        yield pystray.MenuItem(tr("Interval"), pystray.Menu(get_interval_items))
+        yield pystray.MenuItem(tr("Mode"), pystray.Menu(get_mode_items))
         yield pystray.MenuItem(wallpapers_menu_title, pystray.Menu(get_wallpaper_items))
         yield pystray.Menu.SEPARATOR
-        yield pystray.MenuItem("Open Wallpapers Folder", on_open_folder)
+        yield pystray.MenuItem(tr("Open Wallpapers Folder"), on_open_folder)
         yield pystray.MenuItem(
-            "Start with Windows",
+            tr("Start with Windows"),
             on_autostart_toggle,
             checked=lambda item: controller.start_with_windows,
         )
-        yield pystray.MenuItem("Reload Wallpapers", on_reload)
+        yield pystray.MenuItem(tr("Reload Wallpapers"), on_reload)
         yield pystray.Menu.SEPARATOR
-        yield pystray.MenuItem("Exit", on_exit)
+        yield pystray.MenuItem(tr("Exit"), on_exit)
 
     icon = pystray.Icon(
         name="LivelyShuffler",
