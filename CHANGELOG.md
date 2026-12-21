@@ -9,12 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-21
+
 ### Added
-- **🖥️ Multi-Screen / Multi-Monitor Support:**
-  - Added dedicated **Target Screen** selector dropdown in the dashboard sidebar and system tray menu.
-  - Supports targeting **All Screens (Simultaneous)** or any specific display (e.g., `Screen 1 (1920x1080)`, `Screen 2 (1600x900) [Primary]`).
-  - Automatically queries connected displays and active wallpapers per monitor directly from Lively's configuration and Win32 display APIs.
-  - Seamlessly applies wallpaper transitions across targeted screens via `--monitor <screen-id>`.
+- **Multi-Screen / Multi-Monitor Support:** Choose all displays or a specific target screen in the dashboard and system tray.
+- **Startup Window Preference:** Choose whether Windows startup opens the dashboard or starts minimized to the tray.
+- **Extensible Localization:** English and Vietnamese translations, with a centralized catalog and English fallback for future languages.
+- **Update Checks:** Automatic and manual checks for newer stable GitHub Releases, with a direct link to download them.
+- **Donate Link:** Open the repository's sponsorship information from the dashboard.
 
 ---
 
